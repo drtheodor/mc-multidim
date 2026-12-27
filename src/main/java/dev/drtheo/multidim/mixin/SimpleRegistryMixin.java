@@ -1,70 +1,75 @@
 package dev.drtheo.multidim.mixin;
 
+import com.google.common.collect.Iterators;
 import com.mojang.serialization.Lifecycle;
 import dev.drtheo.multidim.api.MutableRegistry;
-import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import it.unimi.dsi.fastutil.objects.ObjectList;
+import it.unimi.dsi.fastutil.objects.Reference2IntMap;
 import net.minecraft.registry.RegistryKey;
 import net.minecraft.registry.SimpleRegistry;
 import net.minecraft.registry.entry.RegistryEntry;
+import net.minecraft.registry.entry.RegistryEntryInfo;
 import net.minecraft.util.Identifier;
-import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-import java.util.List;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.stream.Stream;
 
 @Mixin(SimpleRegistry.class)
 public abstract class SimpleRegistryMixin<T> implements MutableRegistry<T> {
 
     @Shadow @Final private Map<Identifier, RegistryEntry.Reference<T>> idToEntry;
-
     @Shadow @Final private Map<T, RegistryEntry.Reference<T>> valueToEntry;
-
-    @Shadow @Final private Object2IntMap<T> entryToRawId;
-
+    @Shadow @Final private Reference2IntMap<T> entryToRawId;
     @Shadow @Final private ObjectList<RegistryEntry.Reference<T>> rawIdToEntry;
-
     @Shadow @Final private Map<RegistryKey<T>, RegistryEntry.Reference<T>> keyToEntry;
-
-    @Shadow @Final private Map<T, Lifecycle> entryToLifecycle;
-
-    @Shadow @Nullable private List<RegistryEntry.Reference<T>> cachedEntries;
+    @Shadow @Final private Map<RegistryKey<T>, RegistryEntryInfo> keyToEntryInfo;
 
     @Shadow private boolean frozen;
 
-    @Shadow public abstract RegistryEntry.Reference<T> add(RegistryKey<T> key, T entry, Lifecycle lifecycle);
+    @Shadow public abstract RegistryEntry.Reference<T> add(RegistryKey<T> key, T value, RegistryEntryInfo info);
 
     @Shadow public abstract boolean contains(RegistryKey<T> key);
+
+    @Inject(method = "iterator", at = @At("HEAD"), cancellable = true)
+    private void multidim$iterator(CallbackInfoReturnable<Iterator<T>> cir) {
+        cir.setReturnValue(Iterators.transform(
+                Iterators.filter(this.rawIdToEntry.iterator(), Objects::nonNull),
+                RegistryEntry.Reference::value));
+    }
+
+    @Inject(method = "streamEntries", at = @At("RETURN"), cancellable = true)
+    private void multidim$streamEntries(CallbackInfoReturnable<Stream<RegistryEntry.Reference<T>>> cir) {
+        cir.setReturnValue(cir.getReturnValue().filter(Objects::nonNull));
+    }
 
     @Override
     public boolean multidim$remove(T entry) {
         RegistryEntry.Reference<T> registryEntry = this.valueToEntry.get(entry);
+
+        if (registryEntry == null)
+            return false;
+
         int rawId = this.entryToRawId.removeInt(entry);
 
         if (rawId == -1)
             return false;
 
-        try {
-            this.rawIdToEntry.set(rawId, null);
+        this.rawIdToEntry.set(rawId, null);
+        this.idToEntry.remove(registryEntry.registryKey().getValue());
+        this.keyToEntry.remove(registryEntry.registryKey());
+        this.keyToEntryInfo.remove(registryEntry.registryKey());
+        this.valueToEntry.remove(entry);
 
-            this.idToEntry.remove(registryEntry.registryKey().getValue());
-            this.keyToEntry.remove(registryEntry.registryKey());
-
-            this.entryToLifecycle.remove(entry);
-            this.valueToEntry.remove(entry);
-
-            if (this.cachedEntries != null)
-                this.cachedEntries.remove(registryEntry);
-
-            return true;
-        } catch (Throwable e) {
-            e.printStackTrace();
-        }
-
-        return false;
+        return true;
     }
 
     @Override
@@ -95,6 +100,6 @@ public abstract class SimpleRegistryMixin<T> implements MutableRegistry<T> {
 
     @Override
     public RegistryEntry.Reference<T> multidim$add(RegistryKey<T> key, T entry, Lifecycle lifecycle) {
-        return this.add(key, entry, lifecycle);
+        return this.add(key, entry, new RegistryEntryInfo(Optional.empty(), lifecycle));
     }
 }
